@@ -15,7 +15,7 @@
 	<description>Service kiem tra han muc, tan suat giao dich va danh sach den cho Transfer Saga</description>
 	<properties>
 		<java.version>21</java.version>
-		<spring-cloud.version>2025.1.2</spring-cloud.version>
+		<spring-cloud.version>2026.0.1</spring-cloud.version>
 	</properties>
 	<dependencies>
 		<dependency>
