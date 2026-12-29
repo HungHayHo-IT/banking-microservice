@@ -1,7 +1,9 @@
 package com.user_account_service_service.service;
 
+import com.user_account_service_service.dto.AccountBalanceSnapshot;
 import com.user_account_service_service.dto.AccountDTO;
 import com.user_account_service_service.dto.ApiResponse;
+import com.user_account_service_service.dto.InternalBalanceOperationRequest;
 import com.user_account_service_service.dto.InternalTransferRequest;
 import com.user_account_service_service.dto.InternalTransferResponse;
 import com.user_account_service_service.enums.AccountStatus;
@@ -19,6 +21,16 @@ public interface AccountsService {
 
     ApiResponse<InternalTransferResponse> transfer(
             InternalTransferRequest request,
+            String correlationId
+    );
+
+    ApiResponse<AccountBalanceSnapshot> deposit(
+            InternalBalanceOperationRequest request,
+            String correlationId
+    );
+
+    ApiResponse<AccountBalanceSnapshot> withdraw(
+            InternalBalanceOperationRequest request,
             String correlationId
     );
 

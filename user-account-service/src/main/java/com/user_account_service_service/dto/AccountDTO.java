@@ -30,6 +30,12 @@ public class AccountDTO {
     @Schema(description = "Số dư hiện tại của tài khoản", example = "1500000.00")
     private BigDecimal balance;
 
+    @Schema(description = "Số tiền đang tạm giữ cho các giao dịch Saga", example = "0.00")
+    private BigDecimal reservedBalance;
+
+    @Schema(description = "Số dư khả dụng (balance - reservedBalance)", example = "1500000.00")
+    private BigDecimal availableBalance;
+
     @Schema(description = "Loại tiền tệ của tài khoản", example = "VND")
     private Currency currency; // USD, EURO, VND
 

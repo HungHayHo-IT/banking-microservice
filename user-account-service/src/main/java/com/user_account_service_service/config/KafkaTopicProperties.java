@@ -13,4 +13,6 @@ public class KafkaTopicProperties {
 
     private String userRegistered;
     private String balanceUpdateNotification;
+    private String sagaAccountCommand;
+    private String sagaTransferReply;
 }

@@ -13,8 +13,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.kafka.annotation.BackOff;
 import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.annotation.RetryableTopic;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
 
@@ -23,32 +26,33 @@ import java.time.LocalDateTime;
 @RequiredArgsConstructor
 public class NotificationConsumerListener {
 
+    private static final String BANK_VAULT_ACCOUNT = "BANK_NOW_VAULT";
+
     private final EmailService emailService;
     private final ProcessedEventRepository processedEventRepository;
+    private final ObjectMapper objectMapper;
 
     @Value("${spring.kafka.consumer.group-id}")
     private String consumerGroup;
 
+    // Retry tối đa 4 lần (1s -> 3s -> 9s), quá số lần sẽ đẩy sang banking.user.registered.v1-dlt
+    @RetryableTopic(
+            attempts = "4",
+            backOff = @BackOff(delay = 1000, multiplier = 3.0),
+            dltTopicSuffix = "-dlt"
+    )
     @KafkaListener(
             topics = "${app.kafka.topics.user-registered}",
             groupId = "${spring.kafka.consumer.group-id}"
     )
-    public void consumeUserRegisteredEvent(
-            ConsumerRecord<String, UserRegisteredEvent> record
-    ) {
-        UserRegisteredEvent event = record.value();
+    public void consumeUserRegisteredEvent(ConsumerRecord<String, String> record) {
+        UserRegisteredEvent event = objectMapper.readValue(record.value(), UserRegisteredEvent.class);
 
-        if (processedEventRepository.existsByEventIdAndConsumerGroup(
-                event.getEventId(),
-                consumerGroup
-        )) {
-
-            log.warn(
-                    "Duplicate event detected. eventId={}, consumerGroup={}",
-                    event.getEventId(),
-                    consumerGroup
-            );
-
+        // Chống gửi email chào mừng trùng nếu Kafka giao lại message cũ
+        if (event.getEventId() != null &&
+                processedEventRepository.existsByEventIdAndConsumerGroup(event.getEventId(), consumerGroup)) {
+            log.warn("Duplicate event detected. eventId={}, consumerGroup={}",
+                    event.getEventId(), consumerGroup);
             return;
         }
 
@@ -61,32 +65,34 @@ public class NotificationConsumerListener {
                 event.getEventId(),
                 event.getEmail()
         );
+
         emailService.sendWelcomeEmail(event);
 
-        processedEventRepository.save(
-                ProcessedEvent.builder()
-                        .eventId(event.getEventId())
-                        .consumerGroup(consumerGroup)
-                        .processedAt(LocalDateTime.now())
-                        .build()
-        );
+        if (event.getEventId() != null) {
+            processedEventRepository.save(
+                    ProcessedEvent.builder()
+                            .eventId(event.getEventId())
+                            .consumerGroup(consumerGroup)
+                            .processedAt(LocalDateTime.now())
+                            .build()
+            );
+        }
 
-        log.info(
-                "UserRegisteredEvent processed successfully. eventId={}",
-                event.getEventId()
-        );
-
-
+        log.info("UserRegisteredEvent processed successfully. eventId={}", event.getEventId());
     }
 
+    // Retry tối đa 4 lần (1s -> 3s -> 9s), quá số lần sẽ đẩy sang banking.transaction.completed.v1-dlt
+    @RetryableTopic(
+            attempts = "4",
+            backOff = @BackOff(delay = 1000, multiplier = 3.0),
+            dltTopicSuffix = "-dlt"
+    )
     @KafkaListener(
             topics = "${app.kafka.topics.transaction-completed}",
             groupId = "${spring.kafka.consumer.group-id}"
     )
-    public void consumeTransactionCompletedEvent(
-            ConsumerRecord<String, TransactionCompletedEvent> record
-    ) {
-        TransactionCompletedEvent event = record.value();
+    public void consumeTransactionCompletedEvent(ConsumerRecord<String, String> record) {
+        TransactionCompletedEvent event = objectMapper.readValue(record.value(), TransactionCompletedEvent.class);
 
         log.info(
                 "Received TransactionCompletedEvent. topic={}, partition={}, offset={}, key={}, eventId={}, reference={}",
@@ -98,76 +104,62 @@ public class NotificationConsumerListener {
                 event.getTransactionReference()
         );
 
-        if (processedEventRepository.existsByEventIdAndConsumerGroup(
-                event.getEventId(),
-                consumerGroup
-        )) {
+        // Bỏ qua event trùng theo (eventId, consumerGroup)
+        if (event.getEventId() != null &&
+                processedEventRepository.existsByEventIdAndConsumerGroup(event.getEventId(), consumerGroup)) {
 
-            log.warn(
-                    "Duplicate TransactionCompletedEvent. eventId={}, reference={}",
-                    event.getEventId(),
-                    event.getTransactionReference()
-            );
-
+            log.warn("Duplicate TransactionCompletedEvent. eventId={}, reference={}",
+                    event.getEventId(), event.getTransactionReference());
             return;
         }
 
-        emailService.sendTransactionAlertEmail(
-                toBalanceAlert(event, TransactionDirection.DEBIT)
-        );
+        // TRANSFER gửi cả 2 bên; DEPOSIT/WITHDRAWAL tự bỏ qua phía tài khoản quỹ BANK_NOW_VAULT
+        if (shouldNotify(event.getFromAccountNumber(), event.getFromEmail())) {
+            emailService.sendTransactionAlertEmail(toBalanceAlert(event, TransactionDirection.DEBIT));
+        }
 
-        emailService.sendTransactionAlertEmail(
-                toBalanceAlert(event, TransactionDirection.CREDIT)
-        );
+        if (shouldNotify(event.getToAccountNumber(), event.getToEmail())) {
+            emailService.sendTransactionAlertEmail(toBalanceAlert(event, TransactionDirection.CREDIT));
+        }
 
-        processedEventRepository.save(
-                ProcessedEvent.builder()
-                        .eventId(event.getEventId())
-                        .consumerGroup(consumerGroup)
-                        .processedAt(LocalDateTime.now())
-                        .build()
-        );
+        if (event.getEventId() != null) {
+            processedEventRepository.save(
+                    ProcessedEvent.builder()
+                            .eventId(event.getEventId())
+                            .consumerGroup(consumerGroup)
+                            .processedAt(LocalDateTime.now())
+                            .build()
+            );
+        }
 
-        log.info(
-                "TransactionCompletedEvent processed successfully. eventId={}, reference={}",
-                event.getEventId(),
-                event.getTransactionReference()
-        );
+        log.info("TransactionCompletedEvent processed successfully. eventId={}, reference={}",
+                event.getEventId(), event.getTransactionReference());
+    }
+
+    // Chỉ gửi thông báo cho tài khoản khách hàng thật có email hợp lệ (bỏ qua quỹ nội bộ BANK_NOW_VAULT)
+    private boolean shouldNotify(String accountNumber, String email) {
+        return accountNumber != null
+                && !accountNumber.isBlank()
+                && !BANK_VAULT_ACCOUNT.equals(accountNumber)
+                && email != null
+                && !email.isBlank();
     }
 
     private BalanceUpdateEvent toBalanceAlert(
             TransactionCompletedEvent event,
-            TransactionDirection direction
-    ) {
+            TransactionDirection direction) {
+
         boolean debit = TransactionDirection.DEBIT.equals(direction);
 
         return BalanceUpdateEvent.builder()
-                .accountNumber(
-                        debit
-                                ? event.getFromAccountNumber()
-                                : event.getToAccountNumber()
-                )
-                .email(
-                        debit
-                                ? event.getFromEmail()
-                                : event.getToEmail()
-                )
-                .firstName(
-                        debit
-                                ? event.getFromFirstName()
-                                : event.getToFirstName()
-                )
-                .currentBalance(
-                        debit
-                                ? event.getFromCurrentBalance()
-                                : event.getToCurrentBalance()
-                )
+                .accountNumber(debit ? event.getFromAccountNumber() : event.getToAccountNumber())
+                .email(debit ? event.getFromEmail() : event.getToEmail())
+                .firstName(debit ? event.getFromFirstName() : event.getToFirstName())
+                .currentBalance(debit ? event.getFromCurrentBalance() : event.getToCurrentBalance())
                 .amount(event.getAmount())
                 .currency(Currency.valueOf(event.getCurrency()))
                 .transactionDirection(direction)
-                .transactionStatus(
-                        TransactionStatus.valueOf(event.getStatus())
-                )
+                .transactionStatus(TransactionStatus.valueOf(event.getStatus()))
                 .reference(event.getTransactionReference())
                 .description(event.getDescription())
                 .correlationId(event.getCorrelationId())

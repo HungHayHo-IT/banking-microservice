@@ -1,16 +1,17 @@
 package com.user_account_service_service.service.impl;
 
-import com.user_account_service_service.config.ModelMapperConfig;
 import com.user_account_service_service.dto.*;
 import com.user_account_service_service.entity.Account;
+import com.user_account_service_service.entity.AccountOperationLog;
 import com.user_account_service_service.entity.User;
 import com.user_account_service_service.enums.AccountStatus;
 import com.user_account_service_service.exceptions.BadRequestException;
+import com.user_account_service_service.exceptions.ForbiddenException;
 import com.user_account_service_service.exceptions.NotFoundException;
+import com.user_account_service_service.repository.AccountOperationLogRepository;
 import com.user_account_service_service.repository.AccountRepository;
 import com.user_account_service_service.repository.UserRepository;
 import com.user_account_service_service.service.AccountsService;
-import jakarta.ws.rs.ForbiddenException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.modelmapper.ModelMapper;
@@ -24,6 +25,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
 
@@ -33,6 +36,7 @@ import java.util.Objects;
 public class AccountsServiceImpl implements AccountsService {
 
     private final AccountRepository accountRepository;
+    private final AccountOperationLogRepository operationLogRepository;
     private final UserRepository userRepository;
     private final ModelMapper modelMapper;
 
@@ -44,14 +48,10 @@ public class AccountsServiceImpl implements AccountsService {
 
         Account account = accountRepository.findByUser(user).orElseThrow(()->new NotFoundException("not account for you"));
 
-        AccountDTO accountDTO = modelMapper.map(account, AccountDTO.class);
-
-        accountDTO.setOwnerEmail(account.getUser().getEmail());
-
         return new ApiResponse<>(
                 HttpStatus.OK.value(),
                 "Account Retrieved",
-                accountDTO
+                toAccountDTO(account)
         );
     }
 
@@ -61,14 +61,10 @@ public class AccountsServiceImpl implements AccountsService {
         Account account = accountRepository.findByAccountNumber(accountNumber)
                 .orElseThrow(()-> new NotFoundException("Account Not Found"));
 
-        AccountDTO accountDTO = modelMapper.map(account, AccountDTO.class);
-
-        accountDTO.setOwnerEmail(account.getUser().getEmail());
-
         return new ApiResponse<>(
                 HttpStatus.OK.value(),
                 "Account Retrieved",
-                accountDTO
+                toAccountDTO(account)
         );
 
     }
@@ -82,13 +78,10 @@ public class AccountsServiceImpl implements AccountsService {
         account.setAccountStatus(status);
         Account savedAccount = accountRepository.save(account);
 
-
-        AccountDTO accountDTO = modelMapper.map(savedAccount, AccountDTO.class);
-
         return new ApiResponse<>(
                 HttpStatus.OK.value(),
                 "Account Status Updated Successfully",
-                accountDTO
+                toAccountDTO(savedAccount)
         );
     }
     @Override
@@ -102,7 +95,7 @@ public class AccountsServiceImpl implements AccountsService {
 
         Page<Account> accounts = accountRepository.findAll(sortedPageable);
 
-        Page<AccountDTO> dtoPage = accounts.map(account -> modelMapper.map(account, AccountDTO.class));
+        Page<AccountDTO> dtoPage = accounts.map(this::toAccountDTO);
 
         return new ApiResponse<>(
                 HttpStatus.OK.value(),
@@ -205,7 +198,7 @@ public class AccountsServiceImpl implements AccountsService {
             );
         }
 
-        if (source.getBalance()
+        if (source.getAvailableBalance()
                 .compareTo(request.getAmount()) < 0) {
             throw new BadRequestException(
                     "Insufficient account balance"
@@ -235,6 +228,129 @@ public class AccountsServiceImpl implements AccountsService {
                 "Balances updated",
                 result
         );
+    }
+
+    @Override
+    @Transactional
+    public ApiResponse<AccountBalanceSnapshot> deposit(
+            InternalBalanceOperationRequest request,
+            String correlationId) {
+
+        log.info(
+                "Processing internal deposit. reference={}, accountNumber={}, correlationId={}",
+                request.getReference(),
+                request.getAccountNumber(),
+                correlationId
+        );
+
+        // Chống cộng tiền trùng nếu cùng reference được gửi lại
+        var existingLog = operationLogRepository.findByReference(request.getReference());
+        if (existingLog.isPresent()) {
+            log.info("Duplicate deposit ignored. reference={}", request.getReference());
+            Account existingAccount = accountRepository.findByAccountNumber(request.getAccountNumber())
+                    .orElseThrow(() -> new NotFoundException("Account " + request.getAccountNumber() + " not found"));
+            return new ApiResponse<>(HttpStatus.OK.value(), "Deposit already processed", toSnapshot(existingAccount));
+        }
+
+        // Khóa dòng tài khoản (FOR UPDATE) để tránh xung đột cập nhật số dư đồng thời
+        Account account = accountRepository.findByAccountNumberForUpdate(request.getAccountNumber())
+                .orElseThrow(() -> new NotFoundException("Account " + request.getAccountNumber() + " not found"));
+
+        if (account.getAccountStatus() != AccountStatus.ACTIVE) {
+            throw new BadRequestException("Account must be ACTIVE to deposit");
+        }
+
+        account.setBalance(account.getBalance().add(request.getAmount()));
+        accountRepository.save(account);
+
+        operationLogRepository.save(AccountOperationLog.builder()
+                .reference(request.getReference())
+                .accountNumber(account.getAccountNumber())
+                .operationType("DEPOSIT")
+                .amount(request.getAmount())
+                .balanceAfter(account.getBalance())
+                .createdAt(LocalDateTime.now())
+                .build());
+
+        return new ApiResponse<>(
+                HttpStatus.OK.value(),
+                "Deposit balance updated",
+                toSnapshot(account)
+        );
+    }
+
+    @Override
+    @Transactional
+    public ApiResponse<AccountBalanceSnapshot> withdraw(
+            InternalBalanceOperationRequest request,
+            String correlationId) {
+
+        log.info(
+                "Processing internal withdraw. reference={}, accountNumber={}, correlationId={}",
+                request.getReference(),
+                request.getAccountNumber(),
+                correlationId
+        );
+
+        // Chống trừ tiền trùng nếu cùng reference được gửi lại
+        var existingLog = operationLogRepository.findByReference(request.getReference());
+        if (existingLog.isPresent()) {
+            log.info("Duplicate withdraw ignored. reference={}", request.getReference());
+            Account existingAccount = accountRepository.findByAccountNumber(request.getAccountNumber())
+                    .orElseThrow(() -> new NotFoundException("Account " + request.getAccountNumber() + " not found"));
+            return new ApiResponse<>(HttpStatus.OK.value(), "Withdrawal already processed", toSnapshot(existingAccount));
+        }
+
+        // Khóa dòng trước khi kiểm tra số dư để chặn 2 request rút tiền song song làm âm tài khoản
+        Account account = accountRepository.findByAccountNumberForUpdate(request.getAccountNumber())
+                .orElseThrow(() -> new NotFoundException("Account " + request.getAccountNumber() + " not found"));
+
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null || !authentication.isAuthenticated()) {
+            throw new ForbiddenException("Authentication is required");
+        }
+
+        if (!account.getUser().getEmail().equalsIgnoreCase(authentication.getName())) {
+            throw new ForbiddenException("You are not the owner of the account");
+        }
+
+        if (account.getAccountStatus() != AccountStatus.ACTIVE) {
+            throw new BadRequestException("Account must be ACTIVE to withdraw");
+        }
+
+        // Chỉ so sánh với availableBalance (đã trừ phần tiền đang bị Saga tạm giữ)
+        if (account.getAvailableBalance().compareTo(request.getAmount()) < 0) {
+            throw new BadRequestException("Insufficient available balance");
+        }
+
+        account.setBalance(account.getBalance().subtract(request.getAmount()));
+        accountRepository.save(account);
+
+        operationLogRepository.save(AccountOperationLog.builder()
+                .reference(request.getReference())
+                .accountNumber(account.getAccountNumber())
+                .operationType("WITHDRAWAL")
+                .amount(request.getAmount())
+                .balanceAfter(account.getBalance())
+                .createdAt(LocalDateTime.now())
+                .build());
+
+        return new ApiResponse<>(
+                HttpStatus.OK.value(),
+                "Withdrawal balance updated",
+                toSnapshot(account)
+        );
+    }
+
+    private AccountDTO toAccountDTO(Account account) {
+        AccountDTO dto = modelMapper.map(account, AccountDTO.class);
+        if (account.getUser() != null) {
+            dto.setOwnerEmail(account.getUser().getEmail());
+        }
+        BigDecimal reserved = account.getReservedBalance() != null ? account.getReservedBalance() : BigDecimal.ZERO;
+        dto.setReservedBalance(reserved);
+        dto.setAvailableBalance(account.getAvailableBalance());
+        return dto;
     }
 
     private AccountBalanceSnapshot toSnapshot(Account account) {
