@@ -4,78 +4,114 @@ on:
   push:
     branches:
       - main
-
   pull_request:
     branches:
       - main
   workflow_call:
+  workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    name: Build ${{ matrix.service }}
-
+  changes:
+    name: Detect changed paths
     runs-on: ubuntu-latest
+    outputs:
+      no_db_services: ${{ steps.matrix.outputs.no_db_services }}
+      db_services: ${{ steps.matrix.outputs.db_services }}
+      run_infra: ${{ steps.matrix.outputs.run_infra }}
+    steps:
+      - name: Checkout source code
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v6
 
+      - name: Filter changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            discovery-service:
+              - 'discovery-service/**'
+            gateway-service:
+              - 'gateway-service/**'
+            user-account-service:
+              - 'user-account-service/**'
+            transaction-service:
+              - 'transaction-service/**'
+            notification-service:
+              - 'notification-service/**'
+            fraud-limit-service:
+              - 'fraud-limit-service/**'
+            infra:
+              - 'docker-compose/**'
+              - 'kubernetes/**'
+            workflows:
+              - '.github/workflows/**'
+
+      - name: Compute job matrix
+        id: matrix
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOWS_CHANGED: ${{ steps.filter.outputs.workflows }}
+          INFRA_CHANGED: ${{ steps.filter.outputs.infra }}
+          DISCOVERY_CHANGED: ${{ steps.filter.outputs.discovery-service }}
+          GATEWAY_CHANGED: ${{ steps.filter.outputs.gateway-service }}
+          USER_ACCOUNT_CHANGED: ${{ steps.filter.outputs.user-account-service }}
+          TRANSACTION_CHANGED: ${{ steps.filter.outputs.transaction-service }}
+          NOTIFICATION_CHANGED: ${{ steps.filter.outputs.notification-service }}
+          FRAUD_LIMIT_CHANGED: ${{ steps.filter.outputs.fraud-limit-service }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] || [ "$WORKFLOWS_CHANGED" = "true" ]; then
+            NO_DB='["discovery-service","gateway-service"]'
+            WITH_DB='["user-account-service","transaction-service","notification-service","fraud-limit-service"]'
+            RUN_INFRA="true"
+          else
+            NO_DB=$(jq -cn \
+              --arg d "$DISCOVERY_CHANGED" \
+              --arg g "$GATEWAY_CHANGED" \
+              '[if $d == "true" then "discovery-service" else empty end,
+                if $g == "true" then "gateway-service" else empty end]')
+            WITH_DB=$(jq -cn \
+              --arg u "$USER_ACCOUNT_CHANGED" \
+              --arg t "$TRANSACTION_CHANGED" \
+              --arg n "$NOTIFICATION_CHANGED" \
+              --arg f "$FRAUD_LIMIT_CHANGED" \
+              '[if $u == "true" then "user-account-service" else empty end,
+                if $t == "true" then "transaction-service" else empty end,
+                if $n == "true" then "notification-service" else empty end,
+                if $f == "true" then "fraud-limit-service" else empty end]')
+            RUN_INFRA="${INFRA_CHANGED:-false}"
+          fi
+          echo "no_db_services=${NO_DB}" >> "$GITHUB_OUTPUT"
+          echo "db_services=${WITH_DB}" >> "$GITHUB_OUTPUT"
+          echo "run_infra=${RUN_INFRA}" >> "$GITHUB_OUTPUT"
+          echo "Selected no-db services: ${NO_DB}"
+          echo "Selected db services: ${WITH_DB}"
+          echo "Run infra validation: ${RUN_INFRA}"
+
+  build-no-db:
+    name: Build ${{ matrix.service }}
+    needs: changes
+    if: needs.changes.outputs.no_db_services != '[]'
+    runs-on: ubuntu-latest
     timeout-minutes: 20
 
     strategy:
       fail-fast: false
-
       matrix:
-        include:
-          - service: discovery-service
-            eureka-enabled: "true"
-
-          - service: gateway-service
-            eureka-enabled: "false"
-
-          - service: user-account-service
-            eureka-enabled: "false"
-
-          - service: transaction-service
-            eureka-enabled: "false"
-
-          - service: notification-service
-            eureka-enabled: "false"
-
-    services:
-      mysql:
-        image: mysql:8.0
-
-        env:
-          MYSQL_ROOT_PASSWORD: root
-          MYSQL_DATABASE: ci_db
-
-        ports:
-          - 3306:3306
-
-        options: >-
-          --health-cmd="mysqladmin ping -h localhost -uroot -proot"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=10
+        service: ${{ fromJSON(needs.changes.outputs.no_db_services) }}
 
     env:
-      DB_URL: "jdbc:mysql://127.0.0.1:3306/ci_db?useSSL=false&allowPublicKeyRetrieval=true"
-      DB_USERNAME: root
-      DB_PASSWORD: root
-
       JWT_SECRET: "ci-test-only-jwt-secret-key-at-least-64-characters-long-1234567890"
-      JWT_EXPIRATION: "86400000"
-
-      MAIL_USERNAME: "ci@example.com"
-      MAIL_PASSWORD: "ci-test-only"
-
-      EUREKA_CLIENT_ENABLED: ${{ matrix.eureka-enabled }}
-      SPRING_CLOUD_DISCOVERY_ENABLED: ${{ matrix.eureka-enabled }}
-      SPRING_KAFKA_LISTENER_AUTO_STARTUP: "false"
-
-      SPRING_JPA_HIBERNATE_DDL_AUTO: "create-drop"
-      SPRING_SQL_INIT_MODE: "never"
+      EUREKA_CLIENT_ENABLED: ${{ matrix.service == 'discovery-service' && 'true' || 'false' }}
+      SPRING_CLOUD_DISCOVERY_ENABLED: ${{ matrix.service == 'discovery-service' && 'true' || 'false' }}
 
     steps:
       - name: Checkout source code
@@ -83,7 +119,6 @@ jobs:
 
       - name: Set up Java 21 and Maven cache
         uses: actions/setup-java@v4
-
         with:
           distribution: temurin
           java-version: "21"
@@ -96,3 +131,204 @@ jobs:
       - name: Build and test ${{ matrix.service }}
         working-directory: ${{ matrix.service }}
         run: ./mvnw --batch-mode --no-transfer-progress clean verify
+
+      - name: Upload surefire reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-${{ matrix.service }}
+          path: ${{ matrix.service }}/target/surefire-reports
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Write test summary
+        if: always()
+        shell: bash
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          service = os.environ["SERVICE"]
+          files = glob.glob(f"{service}/target/surefire-reports/TEST-*.xml")
+          tests = failures = errors = skipped = 0
+          for f in files:
+              root = ET.parse(f).getroot()
+              tests += int(root.attrib.get("tests", 0))
+              failures += int(root.attrib.get("failures", 0))
+              errors += int(root.attrib.get("errors", 0))
+              skipped += int(root.attrib.get("skipped", 0))
+          summary_path = os.environ["GITHUB_STEP_SUMMARY"]
+          with open(summary_path, "a", encoding="utf-8") as out:
+              out.write(f"### Test Report: `{service}`\n\n")
+              if files:
+                  out.write(f"- Total: {tests}, Failures: {failures}, Errors: {errors}, Skipped: {skipped}\n")
+              else:
+                  out.write("- No surefire XML reports found.\n")
+          PY
+
+  build-with-db:
+    name: Build ${{ matrix.service }}
+    needs: changes
+    if: needs.changes.outputs.db_services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.db_services) }}
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: ci_db
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+    env:
+      DB_URL: "jdbc:mysql://127.0.0.1:3306/ci_db?useSSL=false&allowPublicKeyRetrieval=true"
+      DB_USERNAME: root
+      DB_PASSWORD: root
+      SPRING_DATA_REDIS_HOST: 127.0.0.1
+      SPRING_DATA_REDIS_PORT: "6379"
+      JWT_SECRET: "ci-test-only-jwt-secret-key-at-least-64-characters-long-1234567890"
+      JWT_EXPIRATION: "86400000"
+      MAIL_USERNAME: "ci@example.com"
+      MAIL_PASSWORD: "ci-test-only"
+      EUREKA_CLIENT_ENABLED: "false"
+      SPRING_CLOUD_DISCOVERY_ENABLED: "false"
+      SPRING_KAFKA_LISTENER_AUTO_STARTUP: "false"
+      SPRING_JPA_HIBERNATE_DDL_AUTO: "create-drop"
+      SPRING_SQL_INIT_MODE: "never"
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v6
+
+      - name: Set up Java 21 and Maven cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: ${{ matrix.service }}/pom.xml
+
+      - name: Make Maven Wrapper executable
+        run: chmod +x "${{ matrix.service }}/mvnw"
+
+      - name: Build and test ${{ matrix.service }}
+        working-directory: ${{ matrix.service }}
+        run: ./mvnw --batch-mode --no-transfer-progress clean verify
+
+      - name: Upload surefire reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-${{ matrix.service }}
+          path: ${{ matrix.service }}/target/surefire-reports
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Write test summary
+        if: always()
+        shell: bash
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          service = os.environ["SERVICE"]
+          files = glob.glob(f"{service}/target/surefire-reports/TEST-*.xml")
+          tests = failures = errors = skipped = 0
+          for f in files:
+              root = ET.parse(f).getroot()
+              tests += int(root.attrib.get("tests", 0))
+              failures += int(root.attrib.get("failures", 0))
+              errors += int(root.attrib.get("errors", 0))
+              skipped += int(root.attrib.get("skipped", 0))
+          summary_path = os.environ["GITHUB_STEP_SUMMARY"]
+          with open(summary_path, "a", encoding="utf-8") as out:
+              out.write(f"### Test Report: `{service}`\n\n")
+              if files:
+                  out.write(f"- Total: {tests}, Failures: {failures}, Errors: {errors}, Skipped: {skipped}\n")
+              else:
+                  out.write("- No surefire XML reports found.\n")
+          PY
+
+  infra-validate:
+    name: Validate Compose and Kubernetes
+    needs: changes
+    if: needs.changes.outputs.run_infra == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v6
+
+      - name: Validate docker-compose configuration
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          JWT_SECRET: "ci-test-only-jwt-secret-key-at-least-64-characters-long-1234567890"
+          MAIL_USERNAME: "ci@example.com"
+          MAIL_PASSWORD: "ci-test-only"
+        run: docker compose -f docker-compose/docker-compose.yml config -q
+
+      - name: Install kubeconform
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+            | tar -xz -C /usr/local/bin kubeconform
+          kubeconform -v
+
+      - name: Validate Kubernetes manifests
+        run: |
+          if [ -f kubernetes/kustomization.yaml ]; then
+            kubectl kustomize kubernetes/ | kubeconform -strict -summary
+          else
+            kubeconform -strict -summary -ignore-filename-pattern 'secret\.example\.ya?ml$' kubernetes/
+          fi
+
+  ci-summary:
+    name: CI Summary
+    needs:
+      - changes
+      - build-no-db
+      - build-with-db
+      - infra-validate
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check aggregated job results
+        env:
+          RESULTS: >-
+            changes=${{ needs.changes.result }}
+            build-no-db=${{ needs.build-no-db.result }}
+            build-with-db=${{ needs.build-with-db.result }}
+            infra-validate=${{ needs.infra-validate.result }}
+        run: |
+          echo "Job results: $RESULTS"
+          failed=0
+          for entry in $RESULTS; do
+            status="${entry#*=}"
+            if [ "$status" != "success" ] && [ "$status" != "skipped" ]; then
+              echo "Failed or cancelled: $entry"
+              failed=1
+            fi
+          done
+          exit "$failed"

@@ -1,0 +1,145 @@
+name: Smoke Test - Docker Compose
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "discovery-service/**"
+      - "gateway-service/**"
+      - "user-account-service/**"
+      - "transaction-service/**"
+      - "notification-service/**"
+      - "fraud-limit-service/**"
+      - "docker-compose/**"
+      - ".github/workflows/smoke-test.yml"
+  schedule:
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: smoke-test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-test:
+    name: Compose Stack Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v6
+
+      - name: Create CI env file for docker-compose
+        run: |
+          cat <<'EOF' > docker-compose/.env
+          MYSQL_ROOT_PASSWORD=root
+          JWT_SECRET=ci-test-only-jwt-secret-key-at-least-64-characters-long-1234567890
+          MAIL_USERNAME=ci@example.com
+          MAIL_PASSWORD=ci-test-only
+          EOF
+
+      - name: Build and start services
+        env:
+          COMPOSE_DOCKER_CLI_BUILD: "1"
+          DOCKER_BUILDKIT: "1"
+        run: docker compose -f docker-compose/docker-compose.yml up -d --build
+
+      - name: Wait for actuator health endpoints
+        shell: bash
+        run: |
+          PORTS="8761 8081 8082 8083 8080"
+          if docker compose -f docker-compose/docker-compose.yml config --services | grep -qx "fraud-limit-service"; then
+            PORTS="$PORTS 8084"
+          fi
+
+          wait_for_health() {
+            local port="$1"
+            local url="http://localhost:${port}/actuator/health"
+            local deadline=$((SECONDS + 240))
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              local status
+              status=$(curl -sf "$url" | jq -r '.status // empty' 2>/dev/null || true)
+              if [ "$status" = "UP" ]; then
+                echo "Health UP on port ${port}"
+                return 0
+              fi
+              sleep 5
+            done
+            echo "Timed out waiting for UP on ${url}"
+            return 1
+          }
+
+          for p in $PORTS; do
+            wait_for_health "$p"
+          done
+
+      - name: Run Gateway auth smoke test
+        shell: bash
+        run: |
+          deadline=$((SECONDS + 60))
+          registered=0
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            if curl -sf -H "Accept: application/json" http://localhost:8761/eureka/apps | grep -q "USER-ACCOUNT-SERVICE"; then
+              echo "USER-ACCOUNT-SERVICE registered in Eureka"
+              registered=1
+              break
+            fi
+            sleep 3
+          done
+          if [ "$registered" -ne 1 ]; then
+            echo "Timed out waiting for USER-ACCOUNT-SERVICE in Eureka"
+            exit 1
+          fi
+
+          reg_body=$(mktemp)
+          reg_code=$(curl -sS -o "$reg_body" -w "%{http_code}" \
+            -X POST http://localhost:8080/api/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"email":"smoke@example.com","password":"Password123!","firstName":"Smoke","lastName":"Test"}')
+          echo "Register HTTP status: ${reg_code}"
+          if [ "$reg_code" -ne 200 ]; then
+            cat "$reg_body"
+            exit 1
+          fi
+          reg_token=$(jq -r '.data.token // empty' "$reg_body")
+          if [ -z "$reg_token" ]; then
+            echo "Register response missing .data.token"
+            cat "$reg_body"
+            exit 1
+          fi
+
+          sleep 2
+
+          login_body=$(mktemp)
+          login_code=$(curl -sS -o "$login_body" -w "%{http_code}" \
+            -X POST http://localhost:8080/api/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"email":"smoke@example.com","password":"Password123!"}')
+          echo "Login HTTP status: ${login_code}"
+          if [ "$login_code" -ne 200 ]; then
+            cat "$login_body"
+            exit 1
+          fi
+          login_token=$(jq -r '.data.token // empty' "$login_body")
+          if [ -z "$login_token" ]; then
+            echo "Login response missing .data.token"
+            cat "$login_body"
+            exit 1
+          fi
+
+          echo "Auth smoke test passed"
+
+      - name: Print compose status and logs on failure
+        if: failure()
+        run: |
+          docker compose -f docker-compose/docker-compose.yml ps
+          docker compose -f docker-compose/docker-compose.yml logs --tail=80
+
+      - name: Tear down stack
+        if: always()
+        run: docker compose -f docker-compose/docker-compose.yml down -v

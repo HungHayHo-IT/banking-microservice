@@ -4,28 +4,92 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+  security-events: write
 
 jobs:
+  changes:
+    name: Detect changed services
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.matrix.outputs.services }}
+    steps:
+      - name: Checkout source code
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v6
+
+      - name: Filter changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            discovery-service:
+              - 'discovery-service/**'
+            gateway-service:
+              - 'gateway-service/**'
+            user-account-service:
+              - 'user-account-service/**'
+            transaction-service:
+              - 'transaction-service/**'
+            notification-service:
+              - 'notification-service/**'
+            fraud-limit-service:
+              - 'fraud-limit-service/**'
+            workflows:
+              - '.github/workflows/**'
+
+      - name: Compute service matrix
+        id: matrix
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOWS_CHANGED: ${{ steps.filter.outputs.workflows }}
+          DISCOVERY_CHANGED: ${{ steps.filter.outputs.discovery-service }}
+          GATEWAY_CHANGED: ${{ steps.filter.outputs.gateway-service }}
+          USER_ACCOUNT_CHANGED: ${{ steps.filter.outputs.user-account-service }}
+          TRANSACTION_CHANGED: ${{ steps.filter.outputs.transaction-service }}
+          NOTIFICATION_CHANGED: ${{ steps.filter.outputs.notification-service }}
+          FRAUD_LIMIT_CHANGED: ${{ steps.filter.outputs.fraud-limit-service }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] || [ "$WORKFLOWS_CHANGED" = "true" ]; then
+            SERVICES='["discovery-service","gateway-service","user-account-service","transaction-service","notification-service","fraud-limit-service"]'
+          else
+            SERVICES=$(jq -cn \
+              --arg d "$DISCOVERY_CHANGED" \
+              --arg g "$GATEWAY_CHANGED" \
+              --arg u "$USER_ACCOUNT_CHANGED" \
+              --arg t "$TRANSACTION_CHANGED" \
+              --arg n "$NOTIFICATION_CHANGED" \
+              --arg f "$FRAUD_LIMIT_CHANGED" \
+              '[if $d == "true" then "discovery-service" else empty end,
+                if $g == "true" then "gateway-service" else empty end,
+                if $u == "true" then "user-account-service" else empty end,
+                if $t == "true" then "transaction-service" else empty end,
+                if $n == "true" then "notification-service" else empty end,
+                if $f == "true" then "fraud-limit-service" else empty end]')
+          fi
+          echo "services=${SERVICES}" >> "$GITHUB_OUTPUT"
+          echo "Selected services: ${SERVICES}"
+
   docker-build:
     name: Docker Build - ${{ matrix.service }}
-
+    needs: changes
+    if: needs.changes.outputs.services != '[]'
     runs-on: ubuntu-latest
-
     timeout-minutes: 20
 
     strategy:
       fail-fast: false
-
       matrix:
-        service:
-          - discovery-service
-          - gateway-service
-          - user-account-service
-          - transaction-service
-          - notification-service
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
 
     steps:
       - name: Checkout source code
@@ -38,7 +102,71 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: ./${{ matrix.service }}
+          load: true
           push: false
           tags: banking/${{ matrix.service }}:pr
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=docker-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.service }}
+
+      - name: Trivy vulnerability report (HIGH, CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: banking/${{ matrix.service }}:pr
+          format: table
+          exit-code: "0"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
+      - name: Trivy generate SARIF report
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: banking/${{ matrix.service }}:pr
+          format: sarif
+          output: trivy-${{ matrix.service }}.sarif
+          exit-code: "0"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
+      - name: Upload Trivy SARIF report
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: trivy-${{ matrix.service }}.sarif
+          category: trivy-${{ matrix.service }}
+
+      - name: Trivy CRITICAL vulnerability gate
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: banking/${{ matrix.service }}:pr
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
+
+  docker-summary:
+    name: Docker Build Summary
+    needs:
+      - changes
+      - docker-build
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check aggregated job results
+        env:
+          RESULTS: >-
+            changes=${{ needs.changes.result }}
+            docker-build=${{ needs.docker-build.result }}
+        run: |
+          echo "Job results: $RESULTS"
+          failed=0
+          for entry in $RESULTS; do
+            status="${entry#*=}"
+            if [ "$status" != "success" ] && [ "$status" != "skipped" ]; then
+              echo "Failed or cancelled: $entry"
+              failed=1
+            fi
+          done
+          exit "$failed"

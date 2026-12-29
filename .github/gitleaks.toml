@@ -1,0 +1,14 @@
+title = "banking-microservice gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow template example files and explicit CI-only placeholder secrets"
+paths = [
+  '''docker-compose/\.env\.example$''',
+  '''kubernetes/.*secret\.example\.ya?ml$'''
+]
+regexes = [
+  '''ci-test-only-[a-zA-Z0-9-]+'''
+]
