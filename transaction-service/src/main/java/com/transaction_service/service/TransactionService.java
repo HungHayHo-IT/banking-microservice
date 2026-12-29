@@ -9,8 +9,6 @@ import java.util.List;
 public interface TransactionService {
     ApiResponse<TransactionDTO> deposit(DepositRequest request, String correlationid);
 
-    ApiResponse<TransactionDTO> transfer(TransferRequest request, String correlationid);
-
     ApiResponse<TransactionDTO> withdraw(WithdrawRequest request,String correlationid);
 
 

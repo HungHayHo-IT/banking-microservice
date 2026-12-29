@@ -2,6 +2,8 @@ package com.transaction_service.controller;
 
 import com.transaction_service.dto.*;
 import com.transaction_service.enums.TransactionDirection;
+import com.transaction_service.saga.TransferSagaOrchestrator;
+import com.transaction_service.saga.TransferSagaResponse;
 import com.transaction_service.service.TransactionService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -34,26 +36,42 @@ public class TransactionController {
 
     private final Logger logger = LoggerFactory.getLogger(TransactionController.class);
     private final TransactionService transactionService;
+    private final TransferSagaOrchestrator transferSagaOrchestrator;
 
     @PostMapping("/transfer")
     @Operation(
-            summary = "Chuyển khoản giữa 2 tài khoản",
-            description = "Thực hiện chuyển tiền từ fromAccountNumber sang toAccountNumber. Cả 2 đều bắt buộc. " +
-                    "Sau khi xử lý thành công, hệ thống sẽ publish sự kiện Kafka (balance-update-events) để cập nhật số dư cả 2 tài khoản."
+            summary = "Chuyển khoản giữa 2 tài khoản (Transfer Saga)",
+            description = "Khởi tạo Transfer Saga bất đồng bộ (Reserve -> Fraud/Limit Check -> Settle) kèm Idempotency-Key. " +
+                    "Trả về 202 Accepted; kiểm tra tiến trình qua GET /api/transactions/{reference}/saga."
     )
     @ApiResponses(value = {
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Chuyển khoản thành công"),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Dữ liệu đầu vào không hợp lệ, hoặc số dư không đủ"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "202", description = "Yêu cầu chuyển khoản đã được tiếp nhận"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Dữ liệu đầu vào không hợp lệ"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Người dùng chưa đăng nhập hoặc token không hợp lệ"),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Không tìm thấy tài khoản nguồn hoặc tài khoản đích")
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Không có quyền chuyển tiền từ tài khoản nguồn"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Không tìm thấy tài khoản nguồn"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "Idempotency-Key bị tái sử dụng với payload khác")
     })
-    public ResponseEntity<ApiResponse<TransactionDTO>> transfer(
+    public ResponseEntity<ApiResponse<TransferSagaResponse>> transfer(
             @Valid @RequestBody TransferRequest request,
-            @RequestHeader("banknow-correlation-id")
-            String correlationId
+            @RequestHeader(value = "banknow-correlation-id", required = false) String correlationId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey
     ) {
+        TransferSagaResponse sagaResponse =
+                transferSagaOrchestrator.startTransferSaga(request, correlationId, idempotencyKey);
+        return ResponseEntity
+                .status(HttpStatus.ACCEPTED)
+                .body(new ApiResponse<>(202, "Transfer request accepted", sagaResponse));
+    }
+
+    @GetMapping("/{reference}/saga")
+    @Operation(
+            summary = "Tra cứu trạng thái Transfer Saga theo reference",
+            description = "Trả về trạng thái hiện tại của Transfer Saga và giao dịch tương ứng."
+    )
+    public ResponseEntity<ApiResponse<TransferSagaResponse>> getSagaStatus(@PathVariable String reference) {
         return ResponseEntity.ok(
-                transactionService.transfer(request, correlationId)
+                new ApiResponse<>(200, "Saga status retrieved", transferSagaOrchestrator.getSagaStatus(reference))
         );
     }
 

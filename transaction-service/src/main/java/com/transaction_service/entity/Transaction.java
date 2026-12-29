@@ -53,6 +53,12 @@ public class Transaction {
     @Enumerated(EnumType.STRING)
     private Channel channel;
 
+    @Column(name = "failure_reason", length = 500)
+    private String failureReason;
+
     private LocalDateTime createdAt;
+
+    @Column(name = "updated_at")
+    private LocalDateTime updatedAt;
 
 }

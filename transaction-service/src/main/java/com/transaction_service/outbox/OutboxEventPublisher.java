@@ -20,6 +20,9 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public class OutboxEventPublisher {
 
+    public static final int MAX_RETRIES = 5;
+    private static final int MAX_ERROR_LENGTH = 1000;
+
     private final OutboxEventRepository outboxEventRepository;
     private final KafkaTemplate<String, String> kafkaTemplate;
 
@@ -35,9 +38,12 @@ public class OutboxEventPublisher {
         for (OutboxEvent event : events) {
 
             try {
+                if (event.getTopic() == null || event.getTopic().isBlank()) {
+                    throw new IllegalStateException("Outbox event topic is missing");
+                }
 
                 ProducerRecord<String, String> record = new ProducerRecord<>(
-                        "balance-update-events",
+                        event.getTopic(),
                         event.getAggregateId(),
                         event.getPayload()
                 );
@@ -49,35 +55,55 @@ public class OutboxEventPublisher {
                     );
                 }
 
-                // Gửi event và CHỜ Kafka xác nhận
                 kafkaTemplate.send(record).get(5, TimeUnit.SECONDS);
 
-                // Chỉ đánh dấu SENT sau khi Kafka ACK thành công
                 event.setStatus(OutboxStatus.SENT);
                 event.setPublishedAt(LocalDateTime.now());
+                event.setLastError(null);
 
                 outboxEventRepository.save(event);
 
                 log.info(
-                        "Outbox event published successfully. eventId={}",
-                        event.getId()
-                );
-
-            } catch (Exception e) {
-
-                event.setRetryCount(
-                        event.getRetryCount() + 1
-                );
-
-                outboxEventRepository.save(event);
-
-                log.error(
-                        "Failed to publish outbox event. eventId={}, retryCount={}",
+                        "Outbox event published successfully. eventId={}, topic={}, eventType={}",
                         event.getId(),
-                        event.getRetryCount(),
-                        e
+                        event.getTopic(),
+                        event.getEventType()
                 );
+
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                recordFailure(event, e);
+            } catch (Exception e) {
+                recordFailure(event, e);
             }
         }
+    }
+
+    private void recordFailure(OutboxEvent event, Exception e) {
+        int nextRetry = (event.getRetryCount() == null ? 0 : event.getRetryCount()) + 1;
+        event.setRetryCount(nextRetry);
+
+        String message = e.getMessage() != null && !e.getMessage().isBlank()
+                ? e.getMessage()
+                : e.getClass().getSimpleName();
+        if (message.length() > MAX_ERROR_LENGTH) {
+            message = message.substring(0, MAX_ERROR_LENGTH);
+        }
+        event.setLastError(message);
+
+        if (nextRetry >= MAX_RETRIES) {
+            event.setStatus(OutboxStatus.FAILED);
+        }
+
+        outboxEventRepository.save(event);
+
+        log.error(
+                "Failed to publish outbox event. eventId={}, topic={}, retryCount={}, status={}",
+                event.getId(),
+                event.getTopic(),
+                event.getRetryCount(),
+                event.getStatus(),
+                e
+        );
     }
 }

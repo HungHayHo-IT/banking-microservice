@@ -19,10 +19,14 @@ public class OutboxEventServiceImpl implements OutboxEventService {
 
     @Override
     public void saveEvent(
+            String topic,
             String aggregateId,
             String eventType,
             Object payload
     ) {
+        if (topic == null || topic.isBlank()) {
+            throw new IllegalArgumentException("Outbox event topic must not be blank");
+        }
 
         try {
 
@@ -30,6 +34,7 @@ public class OutboxEventServiceImpl implements OutboxEventService {
                     objectMapper.writeValueAsString(payload);
 
             OutboxEvent event = OutboxEvent.builder()
+                    .topic(topic)
                     .aggregateId(aggregateId)
                     .eventType(eventType)
                     .payload(jsonPayload)
@@ -37,6 +42,7 @@ public class OutboxEventServiceImpl implements OutboxEventService {
                     .createdAt(LocalDateTime.now())
                     .publishedAt(null)
                     .retryCount(0)
+                    .lastError(null)
                     .build();
 
             outboxEventRepository.save(event);

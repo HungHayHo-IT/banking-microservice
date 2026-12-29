@@ -54,6 +54,12 @@ public class TransactionDTO {
     @Schema(description = "Kênh thực hiện giao dịch", example = "MOBILE")
     private Channel channel;
 
+    @Schema(description = "Lý do thất bại hoặc bù trừ giao dịch")
+    private String failureReason;
+
     @Schema(description = "Thời điểm giao dịch được tạo", example = "2026-07-12T10:30:00")
     private LocalDateTime createdAt;
+
+    @Schema(description = "Thời điểm cập nhật gần nhất")
+    private LocalDateTime updatedAt;
 }

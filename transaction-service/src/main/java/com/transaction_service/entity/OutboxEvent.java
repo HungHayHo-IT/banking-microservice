@@ -25,6 +25,9 @@ public class OutboxEvent {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
+    @Column(name = "topic", nullable = false, length = 200)
+    private String topic;
+
     @Column(name = "aggregate_id", nullable = false, length = 100)
     private String aggregateId;
 
@@ -47,4 +50,7 @@ public class OutboxEvent {
 
     @Column(name = "retry_count", nullable = false)
     private Integer retryCount;
+
+    @Column(name = "last_error", length = 1000)
+    private String lastError;
 }

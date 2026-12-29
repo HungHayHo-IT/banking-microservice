@@ -12,6 +12,12 @@ spring:
     show-sql: true
     hibernate:
       ddl-auto: update
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      connect-timeout: 2s
+      timeout: 1s
   sql:
     init:
       mode: always
@@ -106,7 +112,10 @@ app:
       balance-update-requested: balance-update-events
       balance-update-notification: balance-update-notification-events
       transaction-completed: banking.transaction.completed.v1
-      transaction-failed: transaction-failed-events
+      transaction-failed: banking.transaction.failed.v1
+      saga-account-command: banking.saga.account.command.v1
+      saga-fraud-command: banking.saga.fraud.command.v1
+      saga-transfer-reply: banking.saga.transfer.reply.v1
       dlt-account-command: banking.saga.account.command.v1-dlt
       dlt-fraud-command: banking.saga.fraud.command.v1-dlt
       dlt-transfer-reply: banking.saga.transfer.reply.v1-dlt
@@ -114,3 +123,7 @@ app:
       dlt-user-registered: banking.user.registered.v1-dlt
     dlq:
       group-id: transaction-dlq-collector-v1
+    cqrs:
+      statement-group-id: transaction-statement-projection-v1
+    saga:
+      reply-group-id: transaction-saga-orchestrator-v1
