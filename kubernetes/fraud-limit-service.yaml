@@ -1,0 +1,116 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-limit-service
+  labels:
+    app: fraud-limit-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fraud-limit-service
+  template:
+    metadata:
+      labels:
+        app: fraud-limit-service
+    spec:
+      containers:
+        - name: fraud-limit-service
+          image: banking-fraud-limit-service:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8084
+          env:
+            - name: SPRING_APPLICATION_NAME
+              value: "fraud-limit-service"
+            - name: EUREKA_CLIENT_SERVICEURL_DEFAULTZONE
+              valueFrom:
+                configMapKeyRef:
+                  name: banking-configmap
+                  key: EUREKA_CLIENT_SERVICEURL_DEFAULTZONE
+            - name: SPRING_DATASOURCE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: banking-configmap
+                  key: FRAUD_LIMIT_DB_URL
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: banking-secret
+                  key: DB_USERNAME
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: banking-secret
+                  key: DB_PASSWORD
+            - name: SPRING_KAFKA_BOOTSTRAP_SERVERS
+              valueFrom:
+                configMapKeyRef:
+                  name: banking-configmap
+                  key: SPRING_KAFKA_BOOTSTRAP_SERVERS
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: banking-secret
+                  key: JWT_SECRET
+            - name: JAVA_TOOL_OPTIONS
+              valueFrom:
+                configMapKeyRef:
+                  name: banking-configmap
+                  key: JAVA_TOOL_OPTIONS
+            - name: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: banking-configmap
+                  key: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
+            - name: MANAGEMENT_HEALTH_LIVENESSSTATE_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: banking-configmap
+                  key: MANAGEMENT_HEALTH_LIVENESSSTATE_ENABLED
+            - name: MANAGEMENT_HEALTH_READINESSSTATE_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: banking-configmap
+                  key: MANAGEMENT_HEALTH_READINESSSTATE_ENABLED
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8084
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8084
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8084
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fraud-limit-service
+spec:
+  type: ClusterIP
+  selector:
+    app: fraud-limit-service
+  ports:
+    - protocol: TCP
+      port: 8084
+      targetPort: 8084

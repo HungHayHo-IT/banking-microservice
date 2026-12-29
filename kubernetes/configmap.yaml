@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: banking-configmap
+data:
+  EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: "http://discovery-service:8761/eureka/"
+  SPRING_DATA_REDIS_HOST: "redis"
+  SPRING_DATA_REDIS_PORT: "6379"
+  SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  USER_ACCOUNT_DB_URL: "jdbc:mysql://mysql:3306/users-account-db?useSSL=false&allowPublicKeyRetrieval=true"
+  TRANSACTION_DB_URL: "jdbc:mysql://mysql:3306/transaction-db?useSSL=false&allowPublicKeyRetrieval=true"
+  NOTIFICATION_DB_URL: "jdbc:mysql://mysql:3306/notification-db?useSSL=false&allowPublicKeyRetrieval=true"
+  FRAUD_LIMIT_DB_URL: "jdbc:mysql://mysql:3306/fraud-limit-db?useSSL=false&allowPublicKeyRetrieval=true"
+  SPRING_MAIL_HOST: "smtp.gmail.com"
+  SPRING_MAIL_PORT: "587"
+  JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75.0"
+  MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+  MANAGEMENT_HEALTH_LIVENESSSTATE_ENABLED: "true"
+  MANAGEMENT_HEALTH_READINESSSTATE_ENABLED: "true"

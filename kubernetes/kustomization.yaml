@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: banking
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - mysql.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-ui.yaml
+  - discovery-service.yaml
+  - user-account-service.yaml
+  - transaction-service.yaml
+  - notification-service.yaml
+  - fraud-limit-service.yaml
+  - gateway-service.yaml

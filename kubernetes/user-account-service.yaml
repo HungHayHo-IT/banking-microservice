@@ -16,15 +16,13 @@ spec:
     spec:
       containers:
         - name: user-account-service
-          image: hunghayho/banking-user-account-service
+          image: banking-user-account-service:local
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8081
           env:
             - name: SPRING_APPLICATION_NAME
-              valueFrom:
-                configMapKeyRef:
-                  name: banking-configmap
-                  key: USER_ACCOUNT_SERVICE_APPLICATION_NAME
+              value: "user-account-service"
             - name: EUREKA_CLIENT_SERVICEURL_DEFAULTZONE
               valueFrom:
                 configMapKeyRef:
@@ -60,24 +58,61 @@ spec:
                 secretKeyRef:
                   name: banking-secret
                   key: JWT_EXPIRATION
+            - name: JAVA_TOOL_OPTIONS
+              valueFrom:
+                configMapKeyRef:
+                  name: banking-configmap
+                  key: JAVA_TOOL_OPTIONS
+            - name: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: banking-configmap
+                  key: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
+            - name: MANAGEMENT_HEALTH_LIVENESSSTATE_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: banking-configmap
+                  key: MANAGEMENT_HEALTH_LIVENESSSTATE_ENABLED
+            - name: MANAGEMENT_HEALTH_READINESSSTATE_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: banking-configmap
+                  key: MANAGEMENT_HEALTH_READINESSSTATE_ENABLED
+          resources:
+            requests:
+              cpu: "150m"
+              memory: "384Mi"
+            limits:
+              cpu: "500m"
+              memory: "640Mi"
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8081
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
           readinessProbe:
             httpGet:
-              path: /actuator/health
+              path: /actuator/health/readiness
               port: 8081
-            initialDelaySeconds: 25
             periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           livenessProbe:
             httpGet:
-              path: /actuator/health
+              path: /actuator/health/liveness
               port: 8081
-            initialDelaySeconds: 35
             periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: user-account-service
 spec:
+  type: ClusterIP
   selector:
     app: user-account-service
   ports:
