@@ -1,7 +1,6 @@
 package com.transaction_service.kafka.outbox.impl;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.transaction_service.entity.OutboxEvent;
 import com.transaction_service.enums.OutboxStatus;
 import com.transaction_service.kafka.outbox.OutboxEventService;
@@ -42,7 +41,7 @@ public class OutboxEventServiceImpl implements OutboxEventService {
 
             outboxEventRepository.save(event);
 
-        } catch (JsonProcessingException exception) {
+        } catch (RuntimeException exception) {
 
             throw new IllegalStateException(
                     "Could not serialize outbox event",
