@@ -6,10 +6,13 @@ import com.transaction_service.kafka.dto.TransactionCompletedEvent;
 import com.transaction_service.kafka.dto.TransactionFailedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 
 @Service
@@ -17,10 +20,11 @@ import java.util.concurrent.CompletableFuture;
 @Slf4j
 public class TransactionEventPublisher {
 
-    private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final KafkaTemplate<String, String> kafkaTemplate;
     private final KafkaTopicProperties topics;
+    private final ObjectMapper objectMapper;
 
-    public CompletableFuture<SendResult<String, Object>>
+    public CompletableFuture<SendResult<String, String>>
     publishBalanceUpdateRequested(BalanceUpdateEvent event) {
 
         return publish(
@@ -30,7 +34,7 @@ public class TransactionEventPublisher {
         );
     }
 
-    public CompletableFuture<SendResult<String, Object>>
+    public CompletableFuture<SendResult<String, String>>
     publishBalanceUpdateNotification(BalanceUpdateEvent event) {
 
         return publish(
@@ -40,7 +44,7 @@ public class TransactionEventPublisher {
         );
     }
 
-    public CompletableFuture<SendResult<String, Object>>
+    public CompletableFuture<SendResult<String, String>>
     publishTransactionCompleted(TransactionCompletedEvent event) {
 
         return publish(
@@ -50,7 +54,7 @@ public class TransactionEventPublisher {
         );
     }
 
-    public CompletableFuture<SendResult<String, Object>>
+    public CompletableFuture<SendResult<String, String>>
     publishTransactionFailed(TransactionFailedEvent event) {
 
         return publish(
@@ -60,14 +64,20 @@ public class TransactionEventPublisher {
         );
     }
 
-    private CompletableFuture<SendResult<String, Object>> publish(
+    private CompletableFuture<SendResult<String, String>> publish(
             String topic,
             String key,
             Object event) {
 
+        String eventType = event.getClass().getSimpleName();
+
         try {
+            String payload = objectMapper.writeValueAsString(event);
+            ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, payload);
+            record.headers().add("eventType", eventType.getBytes(StandardCharsets.UTF_8));
+
             return kafkaTemplate
-                    .send(topic, key, event)
+                    .send(record)
                     .whenComplete((result, exception) -> {
 
                         if (exception != null) {
@@ -75,7 +85,7 @@ public class TransactionEventPublisher {
                                     "Kafka publish failed. topic={}, key={}, eventType={}",
                                     topic,
                                     key,
-                                    event.getClass().getSimpleName(),
+                                    eventType,
                                     exception
                             );
                             return;
@@ -89,7 +99,7 @@ public class TransactionEventPublisher {
                                 metadata.partition(),
                                 metadata.offset(),
                                 key,
-                                event.getClass().getSimpleName()
+                                eventType
                         );
                     });
 
@@ -98,7 +108,7 @@ public class TransactionEventPublisher {
                     "Kafka send could not be started. topic={}, key={}, eventType={}",
                     topic,
                     key,
-                    event.getClass().getSimpleName(),
+                    eventType,
                     exception
             );
 

@@ -15,4 +15,9 @@ public class KafkaTopicProperties {
     private String balanceUpdateNotification;
     private String transactionCompleted;
     private String transactionFailed;
+    private String dltAccountCommand;
+    private String dltFraudCommand;
+    private String dltTransferReply;
+    private String dltTransactionCompleted;
+    private String dltUserRegistered;
 }

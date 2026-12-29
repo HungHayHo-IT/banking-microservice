@@ -23,14 +23,18 @@ spring:
       retries: 5
 
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
 
       properties:
         enable.idempotence: true
         max.in.flight.requests.per.connection: 5
         delivery.timeout.ms: 120000
         request.timeout.ms: 30000
-        spring.json.add.type.headers: true
+    consumer:
+      group-id: transaction-group
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
   cloud:
     openfeign:
       circuitbreaker:
@@ -103,3 +107,10 @@ app:
       balance-update-notification: balance-update-notification-events
       transaction-completed: banking.transaction.completed.v1
       transaction-failed: transaction-failed-events
+      dlt-account-command: banking.saga.account.command.v1-dlt
+      dlt-fraud-command: banking.saga.fraud.command.v1-dlt
+      dlt-transfer-reply: banking.saga.transfer.reply.v1-dlt
+      dlt-transaction-completed: banking.transaction.completed.v1-dlt
+      dlt-user-registered: banking.user.registered.v1-dlt
+    dlq:
+      group-id: transaction-dlq-collector-v1
