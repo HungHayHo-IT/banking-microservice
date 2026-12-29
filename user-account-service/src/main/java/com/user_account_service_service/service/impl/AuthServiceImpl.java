@@ -79,6 +79,7 @@ public class AuthServiceImpl implements AuthService {
         Account accountToSaveToDb = Account.builder()
                 .accountNumber(accountNumber)
                 .balance(BigDecimal.ZERO)
+                .reservedBalance(BigDecimal.ZERO)
                 .currency(Currency.VND)
                 .accountType(AccountType.SAVINGS)
                 .accountStatus(AccountStatus.ACTIVE)

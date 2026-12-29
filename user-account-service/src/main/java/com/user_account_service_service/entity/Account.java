@@ -29,6 +29,11 @@ public class Account {
     @Column(nullable = false)
     private BigDecimal balance;
 
+    // Tiền đang tạm giữ (hold) cho các giao dịch Saga chưa hoàn tất
+    @Column(name = "reserved_balance", nullable = false)
+    @Builder.Default
+    private BigDecimal reservedBalance = BigDecimal.ZERO;
+
     @Enumerated(EnumType.STRING)
     private Currency currency; // USD, EURO
 
@@ -44,4 +49,10 @@ public class Account {
     private User user;
 
     private final LocalDateTime createdAt = LocalDateTime.now();
+
+    // Số dư khả dụng thực tế: chỉ được rút/chuyển/giữ trong phạm vi phần này
+    public BigDecimal getAvailableBalance() {
+        BigDecimal reserved = reservedBalance != null ? reservedBalance : BigDecimal.ZERO;
+        return balance.subtract(reserved);
+    }
 }
