@@ -1,5 +1,5 @@
 # Bước 1: Build ứng dụng sử dụng JDK
-FROM eclipse-temurin:21-jdk-alpine AS builder
+FROM eclipse-temurin:25-jdk-alpine AS builder
 
 # Thiết lập thư mục làm việc trong container
 WORKDIR /app
@@ -22,7 +22,7 @@ COPY src ./src
 RUN ./mvnw clean package -DskipTests
 
 # Bước 2: Chạy ứng dụng với môi trường JRE siêu nhẹ
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 
 WORKDIR /app
 
