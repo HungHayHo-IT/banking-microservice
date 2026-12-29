@@ -18,7 +18,6 @@ import org.springframework.security.web.server.SecurityWebFilterChain;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @Configuration
@@ -46,7 +45,7 @@ public class GatewaySecurityConfig {
                         )
                         .uri("lb://user-account-service"))
 
-                .route("transaction-service", r -> r.path("/api/transactions/**")
+                .route("transaction-service", r -> r.path("/api/transactions/**", "/api/statements/**", "/api/admin/dlq/**")
                         .filters(f->f.addResponseHeader("X-Response-Time", LocalDateTime.now().toString())
                                 .retry(retryConfig -> retryConfig.setRetries(3)
                                         .setMethods(HttpMethod.GET)
@@ -56,6 +55,17 @@ public class GatewaySecurityConfig {
                                 .circuitBreaker(config -> config.setName("CircuitBreaker").setFallbackUri("forward:/contactSupport"))
                         )
                                 .uri("lb://transaction-service"))
+
+                .route("fraud-limit-service", r -> r.path("/api/fraud/**")
+                        .filters(f -> f.addResponseHeader("X-Response-Time", LocalDateTime.now().toString())
+                                .retry(retryConfig -> retryConfig.setRetries(3)
+                                        .setMethods(HttpMethod.GET)
+                                        .setBackoff(Duration.ofMillis(100), Duration.ofMillis(1000), 2, true)
+                                )
+                                .requestRateLimiter(config -> config.setRateLimiter(redisRateLimiter()).setKeyResolver(userKeyResolver()))
+                                .circuitBreaker(config -> config.setName("CircuitBreaker").setFallbackUri("forward:/contactSupport"))
+                        )
+                        .uri("lb://fraud-limit-service"))
                 .build();
 
     }
@@ -69,7 +79,7 @@ public class GatewaySecurityConfig {
 
     @Bean
     public RedisRateLimiter redisRateLimiter() {
-        return new RedisRateLimiter(1, 1, 1);
+        return new RedisRateLimiter(20, 40, 1);
     }
 
     @Bean
